@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How refa works</title>
+<meta name="description" content="How refa finds every reference to moved Rust code, lets the compiler verify the result, refuses risky moves, and protects your repository.">
+<link rel="canonical" href="https://arturzielazny.github.io/refa/how-it-works.html">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://arturzielazny.github.io/refa/how-it-works.html">
+<meta property="og:title" content="How refa works">
+<meta property="og:description" content="How refa finds every reference to moved Rust code, lets the compiler verify the result, refuses risky moves, and protects your repository.">
+<meta property="og:image" content="https://arturzielazny.github.io/refa/card.png">
+<meta property="og:image:alt" content="A port crane moves a container labelled struct Playlist from the library stack to the model stack">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/barlow-condensed-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="sub"><header class="top"><a class="brand" href="index.html"><svg viewBox="0 0 34 24" aria-hidden="true"><rect y="3" width="34" height="19" fill="#cf3320"/><path d="M6 6v13M11 6v13M16 6v13M21 6v13M26 6v13" stroke="#000" stroke-opacity=".28" stroke-width="2"/><rect y="3" width="34" height="3" fill="#fff" fill-opacity=".35"/></svg>refa</a><a href="guide.html">Guide</a><a href="how-it-works.html" aria-current=page>How it works</a><a href="https://github.com/arturzielazny/refa">GitHub</a></header><div class="band" style="padding-block:28px 0"><div class="in">
+<h1>How it works</h1><p class="lead">refa reads your code the way the compiler does, up to a point. Where it can’t be sure, it asks the compiler itself.</p>
+<div class="yard"><a class="box blue" href="#find">find</a><a class="box red" href="#check">check</a><a class="box teal" href="#refuse">refuse</a><a class="box red" href="#interrupted">restore</a><a class="box blue" href="#fence">fence</a></div></div></div></div>
+<main>
+<section class="band" id="check"><div class="in">
+<h2>The compiler has the last word</h2>
+<p class="lead">The plan covers what can be known from the source text: modules, imports, re-exports, paths. Types can’t be known that way, so refa writes the change, runs <code>cargo check</code> and reads the errors.</p>
+<figure class="fig"><div class="scroll"><svg viewBox="0 0 1160 420" style="min-width:900px;width:100%" role="img" aria-label="refa reads the workspace, plans the change in memory, checks that the workspace compiles, backs up the files, writes, and runs cargo check. If it passes, the change is kept. If there are errors it repairs imports and visibility and checks again. If it cannot repair them, all files are put back."><defs><marker id="a" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="currentColor"/></marker><marker id="ar" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0l10 5-10 5z" fill="var(--moved)"/></marker></defs><path d="M2 40h200v108h-200z" fill="var(--blue)"/><path d="M2 40h200v5h-200z" fill="#fff" fill-opacity=".34"/><path d="M2 143h200v5h-200z" fill-opacity=".22"/><text class="t" x="102.0" y="76" font-size="25" text-anchor="middle" fill="#fff">Plan in memory</text><text x="102.0" y="101" font-size="15.5" text-anchor="middle" fill="#fff">find every reference,</text><text x="102.0" y="121" font-size="15.5" text-anchor="middle" fill="#fff">work out every edit</text><path d="M262 40h200v108h-200z" fill="var(--panel)" stroke="currentColor" stroke-width="2"/><text class="t" x="362.0" y="76" font-size="25" text-anchor="middle" fill="currentColor">Check first</text><text x="362.0" y="101" font-size="15.5" text-anchor="middle" fill="currentColor">does the workspace</text><text x="362.0" y="121" font-size="15.5" text-anchor="middle" fill="currentColor">compile before the move?</text><path d="M522 40h170v108h-170z" fill="var(--teal)"/><path d="M522 40h170v5h-170z" fill="#fff" fill-opacity=".34"/><path d="M522 143h170v5h-170z" fill-opacity=".22"/><text class="t" x="607.0" y="76" font-size="25" text-anchor="middle" fill="#fff">Back up</text><text x="607.0" y="101" font-size="15.5" text-anchor="middle" fill="#fff">copy the files</text><text x="607.0" y="121" font-size="15.5" text-anchor="middle" fill="#fff">outside the repo</text><path d="M752 40h150v108h-150z" fill="var(--red)"/><path d="M752 40h150v5h-150z" fill="#fff" fill-opacity=".34"/><path d="M752 143h150v5h-150z" fill-opacity=".22"/><text class="t" x="827.0" y="76" font-size="25" text-anchor="middle" fill="#fff">Write</text><text x="827.0" y="101" font-size="15.5" text-anchor="middle" fill="#fff">all files</text><text x="827.0" y="121" font-size="15.5" text-anchor="middle" fill="#fff">of the change</text><path d="M962 40h196v108h-196z" fill="var(--panel)" stroke="currentColor" stroke-width="2"/><text class="t" x="1060.0" y="76" font-size="25" text-anchor="middle" fill="currentColor">cargo check</text><text x="1060.0" y="101" font-size="15.5" text-anchor="middle" fill="currentColor">the whole workspace,</text><text x="1060.0" y="121" font-size="15.5" text-anchor="middle" fill="currentColor">with tests</text><path d="M2 268h200v88h-200z" fill="var(--panel)" stroke="currentColor" stroke-width="2"/><text class="t" x="102.0" y="304" font-size="25" text-anchor="middle" fill="currentColor">Show preview</text><text x="102.0" y="329" font-size="15.5" text-anchor="middle" fill="currentColor">nothing is written</text><path d="M752 268h150v108h-150z" fill="var(--panel)" stroke="currentColor" stroke-width="2"/><text class="t" x="827.0" y="304" font-size="25" text-anchor="middle" fill="currentColor">Repair</text><text x="827.0" y="329" font-size="15.5" text-anchor="middle" fill="currentColor">imports and</text><text x="827.0" y="349" font-size="15.5" text-anchor="middle" fill="currentColor">visibility only</text><path d="M962 268h196v88h-196z" fill="var(--teal)"/><path d="M962 268h196v5h-196z" fill="#fff" fill-opacity=".34"/><path d="M962 351h196v5h-196z" fill-opacity=".22"/><text class="t" x="1060.0" y="304" font-size="25" text-anchor="middle" fill="#fff">Keep it</text><text x="1060.0" y="329" font-size="15.5" text-anchor="middle" fill="#fff">undo stays possible</text><path d="M522 268h170v108h-170z" fill="var(--panel)" stroke="currentColor" stroke-width="2"/><text class="t" x="607.0" y="304" font-size="25" text-anchor="middle" fill="currentColor">Put it back</text><text x="607.0" y="329" font-size="15.5" text-anchor="middle" fill="currentColor">every file as it was,</text><text x="607.0" y="349" font-size="15.5" text-anchor="middle" fill="currentColor">byte for byte</text><path d="M202 94H258" fill="none" stroke="currentColor" stroke-width="2.5" marker-end="url(#a)"/><text x="231" y="82" font-size="12.5" font-family="var(--mono)" text-anchor="middle" fill="currentColor" font-weight="600">--apply</text><path d="M462 94H518" fill="none" stroke="currentColor" stroke-width="2.5" marker-end="url(#a)"/><text x="490" y="82" font-size="15.5" text-anchor="middle" fill="currentColor" font-weight="600">yes</text><path d="M692 94H748" fill="none" stroke="currentColor" stroke-width="2.5" marker-end="url(#a)"/><path d="M902 94H958" fill="none" stroke="currentColor" stroke-width="2.5" marker-end="url(#a)"/><path d="M102 148V264" fill="none" stroke="currentColor" stroke-width="2.5" marker-end="url(#a)"/><text x="114" y="212" font-size="12.5" font-family="var(--mono)" text-anchor="start" fill="currentColor" font-weight="600">without --apply</text><path d="M1090 148V264" fill="none" stroke="currentColor" stroke-width="2.5" marker-end="url(#a)"/><text x="1102" y="212" font-size="15.5" text-anchor="start" fill="currentColor" font-weight="600">passes</text><path d="M1010 148V232H862V264" fill="none" stroke="var(--moved)" stroke-width="2.5" marker-end="url(#ar)"/><text x="1000" y="222" font-size="15.5" text-anchor="end" fill="var(--moved)" font-weight="600">errors</text><path d="M790 268V152" fill="none" stroke="currentColor" stroke-width="2.5" marker-end="url(#a)"/><text x="780" y="212" font-size="15.5" text-anchor="end" fill="currentColor" font-weight="600">try again</text><path d="M752 322H696" fill="none" stroke="var(--moved)" stroke-width="2.5" marker-end="url(#ar)"/><text x="724" y="310" font-size="15.5" text-anchor="middle" fill="var(--moved)" font-weight="600">stuck</text></svg></div>
+<figcaption>Repairs are limited to adding or removing imports and raising visibility. refa never changes logic to make an error go away. It gives up after 12 rounds, and most moves need between one and three.</figcaption></figure>
+</div></section>
+
+<section class="band panel" id="find"><div class="in">
+<h2>Where it looks for references</h2>
+<p class="lead">A search for the name would find too much and miss the rest. refa works out what each name refers to, across every library, binary, test, example and benchmark in the workspace.</p>
+<div style="margin-top:28px"><div class="scroll"><table class="stack"><thead><tr><th>Place</th><th>Example</th><th>After a move</th></tr></thead><tbody><tr><td>Imports, grouped or renamed</td><td><code>use crate::library::{self, Playlist as Mix};</code></td><td>Split and rewritten, and the rename is kept</td></tr><tr><td>Glob imports and re-exports</td><td><code>pub use library::*;</code></td><td>The moved name is added where the glob used to provide it</td></tr><tr><td>Paths in code</td><td><code>super::library::Playlist::new(7)</code></td><td>Rewritten, or given an import</td></tr><tr><td>Other crates and integration tests</td><td><code>use player::library::Playlist;</code></td><td>Rewritten through the public path</td></tr><tr><td>Macro calls</td><td><code>vec![library::Playlist::new(7)]</code></td><td>Paths inside the arguments are followed</td></tr><tr><td>Names in format strings</td><td><code>format!(&quot;{PREFIX}{number}&quot;)</code></td><td>The constant is imported</td></tr><tr><td>Attribute strings</td><td><code>#[serde(with = &quot;crate::wire::date&quot;)]</code></td><td>The path in the string is rewritten</td></tr><tr><td>Comments and doc links</td><td><code>/// See [`crate::library::Playlist`]</code></td><td>Full paths are updated</td></tr><tr><td>Files included at build time</td><td><code>include_str!(&quot;../data/header.txt&quot;)</code></td><td>Relative paths are adjusted to the new location</td></tr><tr><td>Restricted visibility</td><td><code>pub(super) tracks: u32</code></td><td>Rewritten to reach the same place, or a wider one if it must</td></tr></tbody></table></div></div>
+</div></section>
+
+<section class="band" id="refuse"><div class="in two" style="align-items:start">
+<div><h2>When it refuses</h2>
+<p>It is better to stop than to guess. A refusal happens before anything is written, says why, and exits with code 1.</p>
+<p>Two checks protect meaning, not just compilation. Before writing, refa compares what each name means in the old place and the new one. After writing, it treats a new warning about an unreachable pattern, or a constant that turned into a variable, as a failure and puts everything back.</p></div>
+<ul class="list" style="border-top:2px solid var(--ink)">
+<li><b>The workspace doesn’t compile yet.</b> There would be no way to tell old errors from new ones.</li>
+<li><b>A name would change its meaning,</b> or the destination already has an item with that name.</li>
+<li><b>One file belongs to several crates.</b> Moving it would fix only one of them.</li>
+<li><b>Modules loaded in special ways,</b> with <code>#[path]</code> or <code>#[macro_use]</code>.</li>
+<li><b>A macro that would lose its users.</b> The order of <code>macro_rules!</code> definitions matters.</li>
+<li><b>Text it can’t handle exactly.</b> Files with syntax errors, mixed line endings or invalid UTF-8.</li>
+</ul>
+</div></section>
+
+<section class="band panel" id="interrupted"><div class="in">
+<h2>What happens if it is interrupted</h2>
+<p class="lead">There is one moment when your files are neither old nor new. The backup is complete before it starts.</p>
+<div class="phases"><div><h3 style="--c:var(--blue)">Planning</h3><p>Everything happens in memory. Nothing to clean up.</p></div><div><h3 style="--c:var(--blue)">First check</h3><p>Only cargo runs. Your files haven’t been touched.</p></div><div><h3 style="--c:var(--teal)">Backing up</h3><p>Copies go to refa’s own directory, outside the repository.</p></div><div><h3 style="--c:var(--red)">Writing and checking</h3><p>The only time your files are in between. <b>Ctrl&#8209;C</b>, a closed terminal or a normal kill puts everything back. After <b>kill&nbsp;&#8209;9</b> or a power cut, refa won’t start again until <code>refa undo</code> has restored the backup.</p></div><div><h3 style="--c:var(--teal)">Done</h3><p><code>refa undo</code> still works, as long as you haven’t edited the files.</p></div></div>
+</div></section>
+
+<section class="band" id="fence"><div class="in two" style="align-items:start">
+<div><h2>One place writes to your repository</h2>
+<p>All writes go through one small part of the program, which checks every path first. It refuses anything that isn’t an ordinary <code>.rs</code> file inside the workspace: build output, hidden directories, symlinks, nested repositories, submodules and read-only files.</p>
+<p>Each file is written to a temporary name and then swapped in, so no reader ever sees half a file. Before replacing or restoring one, refa compares its hash with what it expects. If something else changed the file, refa leaves it alone and says so.</p>
+<p>refa itself never uses the network and sends nothing anywhere. It does run <code>cargo check</code>, which runs build scripts and procedural macros and may download dependencies, exactly as it does when you run it.</p></div>
+<div><h3>What a backup looks like</h3>
+<div class="sh"><pre tabindex="0">~/.local/state/refa/
+  player-80699fa9538b/     one per workspace
+    lock                 held while refa runs
+    000001/              one per applied run
+      manifest.json      command, status, hashes
+      00000.rs           the originals
+      00001.rs</pre></div>
+<p class="small soft" style="margin-top:14px">The number after the name comes from the workspace’s location, so two copies of a project never share backups.</p></div>
+</div></section>
+
+<section class="band panel"><div class="in two" style="align-items:start">
+<div><h2>How it is tested</h2>
+<p>There are 63 tests, and 41 of them run the real program on small workspaces. After a move, the result has to compile without new warnings and pass its own tests, and undo has to restore every file exactly.</p></div>
+<ul class="list">
+<li><b>Moves.</b> Items, whole modules, merges, re-exports, macros, several crates, Windows line endings.</li>
+<li><b>Safety.</b> Killed halfway, files edited during the run, symlinks, nested repositories, read-only files, uncommitted work.</li>
+<li><b>Meaning.</b> Moves that would compile and behave differently.</li>
+</ul>
+</div></section>
+</main>
+<footer class="band sea"><div class="in">
+<p>refa moves Rust code and keeps every reference to it working.</p>
+<a href="guide.html">Guide</a><a href="how-it-works.html">How it works</a><a href="https://github.com/arturzielazny/refa">Source on GitHub</a><a href="https://github.com/arturzielazny/refa/issues">Report a problem</a><a href="https://github.com/arturzielazny/refa/blob/HEAD/LICENSE">MIT license</a>
+</div></footer>
+<script src="site.js" defer></script>
+</body>
+</html>

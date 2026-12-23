@@ -1,0 +1,17 @@
+# Command line: everything about flags under one roof
+mod crate::flags -> crate::cli::flags
+mod crate::logger -> crate::cli::logger
+
+# Searching
+mod crate::haystack -> crate::engine::haystack
+mod crate::search -> crate::engine::search
+
+# grep-printer: the output formats, and what they share
+mod grep_printer::standard -> grep_printer::formats::standard
+mod grep_printer::summary -> grep_printer::formats::summary
+mod grep_printer::json -> grep_printer::formats::json
+mod grep_printer::jsont -> grep_printer::formats::jsont
+mod grep_printer::color -> grep_printer::style::color
+mod grep_printer::hyperlink -> grep_printer::style::hyperlink
+mod grep_printer::hyperlink_aliases -> grep_printer::style::hyperlink_aliases
+move grep_printer::util::{NiceDuration, trim_ascii_prefix} -> grep_printer::style::text

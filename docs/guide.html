@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>refa guide</title>
+<meta name="description" content="How to install refa, move Rust items and modules with it, write plan files, read its output, and set it up for an AI agent.">
+<link rel="canonical" href="https://arturzielazny.github.io/refa/guide.html">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://arturzielazny.github.io/refa/guide.html">
+<meta property="og:title" content="refa guide">
+<meta property="og:description" content="How to install refa, move Rust items and modules with it, write plan files, read its output, and set it up for an AI agent.">
+<meta property="og:image" content="https://arturzielazny.github.io/refa/card.png">
+<meta property="og:image:alt" content="A port crane moves a container labelled struct Playlist from the library stack to the model stack">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/barlow-condensed-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="sub"><header class="top"><a class="brand" href="index.html"><svg viewBox="0 0 34 24" aria-hidden="true"><rect y="3" width="34" height="19" fill="#cf3320"/><path d="M6 6v13M11 6v13M16 6v13M21 6v13M26 6v13" stroke="#000" stroke-opacity=".28" stroke-width="2"/><rect y="3" width="34" height="3" fill="#fff" fill-opacity=".35"/></svg>refa</a><a href="guide.html" aria-current=page>Guide</a><a href="how-it-works.html">How it works</a><a href="https://github.com/arturzielazny/refa">GitHub</a></header><div class="band" style="padding-block:28px 0"><div class="in">
+<h1>Guide</h1><p class="lead">Five commands, one of which only looks. Everything that writes shows you a preview first.</p>
+<div class="yard"><a class="box blue" href="#first">items</a><a class="box red" href="#move">move</a><a class="box red" href="#mod">mod</a><a class="box teal" href="#plan">plan</a><a class="box blue" href="#undo">undo</a></div></div></div></div>
+<main class="band"><div class="in doc">
+<nav aria-label="On this page"><a href="#install">Install</a><a href="#first">Your first move</a><a href="#paths">Naming things</a><a href="#move">refa move</a><a href="#mod">refa mod</a><a href="#plan">refa plan</a><a href="#undo">refa undo</a><a href="#options">Options</a><a href="#output">Reading the output</a><a href="#recipes">Recipes</a><a href="#agents">Set up your agent</a><a href="#ripgrep">Repeat the ripgrep test</a><a href="#trouble">When it says no</a></nav>
+<div><section id="install"><h2>Install</h2>
+<p>You need Rust 1.98 or newer, on Linux or macOS. So far it has been tested only on Linux. It doesn’t build on Windows.</p>
+<div class="sh wrap" data-copy><pre tabindex="0"><span class="p">$ </span><span data-c>cargo install <span class="n">--git</span> https://github.com/arturzielazny/refa <span class="n">--locked</span></span></pre></div>
+<p>Run the same command with <code class="n">--force</code> to update, and <code>cargo uninstall refa</code> to remove it. <code>rustfmt</code> is optional. With it, files that followed its style before the move still follow it afterwards.</p></section><section id="first"><h2>Your first move</h2>
+<p>Start with a workspace that compiles and a clean git tree. First, look at what is in the module:</p>
+<div class="sh" data-copy><pre tabindex="0"><span class="p">$ </span><span data-c>refa items crate::library</span>
+     5     1 lines  const PREFIX: &amp;str = &quot;list-&quot;;
+     7     5 lines  pub struct Playlist
+    13     9 lines  impl Playlist
+    23     5 lines  impl fmt::Display for Playlist
+    29     3 lines  pub fn share(playlist: &amp;Playlist) -&gt; String</pre></div>
+<p>The first number is the line, the second is the size. Now preview a move. Without <code class="n">--apply</code>, nothing is written:</p>
+<div class="sh" data-copy><pre tabindex="0"><span class="p">$ </span><span data-c>refa move crate::library::Playlist <span class="n">--to</span> crate::model</span>
+moved: 3 item(s), 19 lines; 2 reference(s) rewritten
+files: 4
+    M src/library.rs
+    M src/model.rs
+    M src/page.rs
+    M tests/playlists.rs
+visibility raised:
+    pub(crate) const PREFIX (src/library.rs)
+DRY RUN, nothing was written; add --apply to do it</pre></div>
+<p>If that looks right, run it again with <code class="n">--apply</code>:</p>
+<div class="sh" data-copy><pre tabindex="0"><span class="p">$ </span><span data-c>refa move crate::library::Playlist <span class="n">--to</span> crate::model <span class="n">--apply</span></span>
+moved: 3 item(s), 19 lines; 2 reference(s) rewritten
+files: 4
+    M src/library.rs
+    M src/model.rs
+    M src/page.rs
+    M tests/playlists.rs
+visibility raised:
+    pub(crate) const PREFIX (src/library.rs)
+    pub(crate) field Playlist::number (src/model.rs)
+<span class="g">APPLIED and verified: cargo check --workspace --all-targets --keep-going --locked passes (3 round(s))</span>
+revert with: refa undo</pre></div>
+<p>The second <code>visibility raised</code> line is new. Only the compiler could see that a private field was now read from another module, so it appears only after the check. Changed your mind?</p>
+<div class="sh" data-copy><pre tabindex="0"><span class="p">$ </span><span data-c>refa undo</span>
+undone: move crate::library::Playlist -&gt; crate::model
+4 file(s) restored</pre></div>
+<p>Then run your tests and commit the move on its own, before you change any logic.</p></section><section id="paths"><h2>How to name things</h2>
+<p>Paths look the way they do in Rust code.</p>
+<div class="scroll"><table class="stack wide"><thead><tr><th>You write</th><th>It means</th></tr></thead><tbody><tr><td><code>crate::library::Playlist</code></td><td>One item, with all its <code>impl</code> blocks from that module</td></tr><tr><td><code>crate::util::{round, Seconds}</code></td><td>Several items of one module</td></tr><tr><td><code>&#x27;crate::library::*&#x27;</code></td><td>Everything in the module. Quote it, or your shell may expand the star</td></tr><tr><td><code>grep_printer::color</code></td><td>A path in another library of the workspace, by its crate name</td></tr></tbody></table></div>
+<p><code>crate</code> means the package in the current directory. Pick another with <code class="n">-p NAME</code>. If the code belongs to a binary, not the library, add <code class="n">--bin NAME</code>. Destination modules that don’t exist are created, including their <code>mod</code> lines.</p>
+<p>A new module that will contain other modules follows the style of its crate: <code>name/mod.rs</code> if most of the crate does that, otherwise <code>name.rs</code>.</p></section><section id="move"><h2>refa move</h2>
+<p>Moves items into another module of the same crate.</p>
+<div class="sh wrap"><pre tabindex="0"><span class="p">$ </span><span data-c>refa move crate::library::Playlist <span class="n">--to</span> crate::model</span>
+<span class="p">$ </span><span data-c>refa move &#x27;crate::util::{round, Seconds}&#x27; crate::text::show <span class="n">--to</span> crate::media::time</span>
+<span class="p">$ </span><span data-c>refa move &#x27;crate::library::*&#x27; <span class="n">--to</span> crate::model</span></pre></div>
+<p>Doc comments, attributes and <code>impl</code> blocks go with their item. The last form merges one module into another and deletes the old file once it is empty.</p></section><section id="mod"><h2>refa mod</h2>
+<p>Moves or renames a module file together with all its submodules.</p>
+<div class="sh wrap" data-copy><pre tabindex="0"><span class="p">$ </span><span data-c>refa mod crate::library <span class="n">--to</span> crate::media::shelf</span></pre></div>
+<p>The new path must not exist yet. To merge into an existing module, use <code>refa move 'old::*' --to new</code>. Files keep the style they had: <code>name.rs</code> stays <code>name.rs</code>, and <code>name/mod.rs</code> stays <code>name/mod.rs</code>. Other files in the directory, such as templates, stay where they are, and the paths in <code>include_str!</code> are adjusted.</p></section><section id="plan"><h2>refa plan</h2>
+<p>Runs many steps as one change. Later steps see the result of earlier ones, and if any step can’t work, none of them happen. This is the best form for an agent: write the file once, preview it, apply it.</p>
+<div class="sh" data-copy><pre tabindex="0"># steps.txt
+mod  crate::library -&gt; crate::media::library
+mod  crate::formats -&gt; crate::media::formats
+move crate::util::{round, Seconds} -&gt; crate::media::time</pre></div>
+<div class="sh wrap" data-copy><pre tabindex="0"><span class="p">$ </span><span data-c>refa plan steps.txt</span>
+<span class="p">$ </span><span data-c>refa plan steps.txt <span class="n">--apply</span></span></pre></div>
+<p>One step per line. Lines starting with <code>#</code> are comments. Use <code>-</code> as the file name to read the plan from standard input.</p></section><section id="undo"><h2>refa undo</h2>
+<p>Restores the files from the last applied run, byte for byte. Run it again to undo the run before that. If you edited one of those files after the move, it stops rather than lose your edit, and tells you where the originals are:</p>
+<div class="sh"><pre tabindex="0"><span class="p">$ </span><span data-c>refa undo</span>
+<span class="e">error: these files were edited after refa wrote them, so undoing would lose those edits. Nothing was changed.</span>
+  src/input/parse.rs
+The originals are in ~/.local/state/refa/player-80699fa9538b/000001</pre></div></section><section id="options"><h2>Options</h2>
+<p>These work with <code>move</code>, <code>mod</code> and <code>plan</code>.</p>
+<div class="scroll"><table class="stack wide"><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody><tr><td><code class="n">--apply</code></td><td>Writes the change. Without it you get a preview</td></tr><tr><td><code class="n">--diff</code></td><td>Shows the diff, with moved lines folded to a count</td></tr><tr><td><code>-p, --package NAME</code></td><td>The package that <code>crate</code> refers to</td></tr><tr><td><code class="n">--bin NAME</code></td><td>Uses this binary of the package instead of its library</td></tr><tr><td><code class="n">--features LIST</code></td><td>Verifies with these features enabled</td></tr><tr><td><code class="n">--all-features</code></td><td>Verifies with every feature enabled</td></tr><tr><td><code class="n">--exclude NAME</code></td><td>Leaves a package out of the verification</td></tr><tr><td><code class="n">--clippy</code></td><td>Verifies with <code>cargo clippy</code>, so new lints are reported too</td></tr><tr><td><code class="n">--no-verify</code></td><td>Skips the check, for a workspace that doesn’t compile right now</td></tr><tr><td><code class="n">--keep-on-error</code></td><td>Keeps the result even if it doesn’t compile, and lists what is left to fix</td></tr><tr><td><code class="n">--manifest-path PATH</code></td><td>Uses this <code>Cargo.toml</code> instead of the current directory</td></tr></tbody></table></div></section><section id="output"><h2>Reading the output</h2>
+<div class="scroll"><table class="stack wide"><thead><tr><th>Line</th><th>What it tells you</th></tr></thead><tbody><tr><td><code>moved</code></td><td>Items and lines moved, and how many references were rewritten</td></tr><tr><td><code>files</code></td><td><code>M</code> modified, <code>A</code> added, <code>D</code> deleted</td></tr><tr><td><code>visibility raised</code></td><td>Things that had to become more visible. A long list here often means that code was split in an awkward place</td></tr><tr><td><code>please check</code></td><td>What refa noticed but left to you, such as a helper only the moved code still uses</td></tr><tr><td><code>old names still mentioned</code></td><td>Documents, scripts and configuration that use an old name. refa doesn’t edit them</td></tr><tr><td><code>new warnings</code></td><td>Warnings that weren’t there before the move</td></tr><tr><td><code>APPLIED and verified</code></td><td>Written, and it compiles</td></tr><tr><td><code>ROLLED BACK</code></td><td>It didn’t work out, and your files are as they were</td></tr></tbody></table></div>
+<h3>Exit codes</h3>
+<div class="scroll"><table class="wide"><thead><tr><th>Code</th><th>Meaning</th></tr></thead><tbody><tr><td><code>0</code></td><td>Done</td></tr><tr><td><code>1</code></td><td>Refused. Nothing changed</td></tr><tr><td><code>2</code></td><td>The arguments were wrong</td></tr><tr><td><code>3</code></td><td>Rolled back. Nothing changed</td></tr><tr><td><code>4</code></td><td>Kept with errors, because you asked for <code class="n">--keep-on-error</code></td></tr></tbody></table></div></section><section id="recipes"><h2>Recipes</h2>
+<h3>Split a file that is too long</h3>
+<p>List its items by size, then move groups of them out in one plan. Missing modules are created.</p>
+<div class="sh wrap"><pre tabindex="0"><span class="p">$ </span><span data-c>refa items crate::store</span>
+<span class="p">$ </span><span data-c>refa plan split-store.txt</span></pre></div>
+<h3>Rename a module</h3>
+<div class="sh wrap"><pre tabindex="0"><span class="p">$ </span><span data-c>refa mod crate::helpers <span class="n">--to</span> crate::text</span></pre></div>
+<h3>Part of the workspace doesn’t compile</h3>
+<p>If one package can’t be built on your machine, for example because its benchmarks need nightly Rust, leave it out of the check. References in it are still updated.</p>
+<div class="sh wrap"><pre tabindex="0"><span class="p">$ </span><span data-c>refa plan steps.txt <span class="n">--exclude</span> globset <span class="n">--apply</span></span></pre></div>
+<h3>Code behind features</h3>
+<p>The compiler only confirms code it compiles. Turn on the features that matter:</p>
+<div class="sh wrap"><pre tabindex="0"><span class="p">$ </span><span data-c>refa mod crate::export <span class="n">--to</span> crate::io::export <span class="n">--all-features</span> <span class="n">--apply</span></span></pre></div>
+<h3>Keep back-up copies somewhere else</h3>
+<p>Set <code>REFA_STATE_DIR</code> to a directory of your choice. Otherwise refa uses <code>$XDG_STATE_HOME/refa</code> or <code>~/.local/state/refa</code>. It never deletes old backups, so clear them out when you no longer need them.</p></section><section id="agents"><h2>Set up your agent</h2>
+<p>Put this in <code>AGENTS.md</code> or <code>CLAUDE.md</code>. The last sentence is how you find out what is missing.</p>
+<div class="sh wrap" data-copy><pre tabindex="0">To move, merge or rename Rust modules, or to move items between them, use `refa` (see `refa --help`). Never retype code to move it. Use `refa items` to see what is in a module instead of reading the whole file. Write all moves of a step into one plan file, look at the dry run (without --diff, the summary is enough), then add --apply. It verifies with cargo check and rolls back on failure. Commit before and after, so that moves and logic changes stay in separate commits. If refa could not do something you needed, say so in your summary, with the example.</pre></div>
+<h3>Save context</h3>
+<p>The point of refa is that unchanged code never passes through the agent. These habits, suggested by an agent that used it, keep it that way:</p>
+<ul class="plain">
+<li><b>Preview without <code>--diff</code>.</b> The plain summary is about 25 lines. For a move that touched 33 files, the diff was about 11 KB.</li>
+<li><b>List, don’t read.</b> <code>refa items</code> shows what a module contains. Reading the file is only worth it if you are going to change it.</li>
+<li><b>Leave the callers closed.</b> refa rewrites their imports and the compiler checks them, so there is no need to open them first.</li>
+</ul>
+<h3>Several agents at once</h3>
+<p>If several agents share one working copy, they take turns: refa locks the workspace while it runs, and a second run stops with a message. It also notices when a file was changed by something else during its run, and leaves that file alone.</p></section><section id="ripgrep"><h2>Repeat the ripgrep test</h2>
+<p>These commands reproduce the example from the front page. <code>globset</code> is excluded because its benchmarks need nightly Rust.</p>
+<div class="sh wrap" data-copy><pre tabindex="0"><span class="p">$ </span><span data-c>git clone <span class="n">--branch</span> 14.1.1 <span class="n">--depth</span> 1 https://github.com/BurntSushi/ripgrep</span>
+<span class="p">$ </span><span data-c>cd ripgrep</span>
+<span class="p">$ </span><span data-c>curl <span class="n">-O</span> https://arturzielazny.github.io/refa/examples/ripgrep.plan</span>
+<span class="p">$ </span><span data-c>refa plan ripgrep.plan <span class="n">-p</span> ripgrep <span class="n">--bin</span> rg <span class="n">--exclude</span> globset</span>
+<span class="p">$ </span><span data-c>refa plan ripgrep.plan <span class="n">-p</span> ripgrep <span class="n">--bin</span> rg <span class="n">--exclude</span> globset <span class="n">--apply</span></span>
+<span class="p">$ </span><span data-c>git add <span class="n">-A</span> &amp;&amp; git diff <span class="n">--cached</span> <span class="n">-M</span> <span class="n">--shortstat</span> -- crates</span></pre></div>
+<p>With recent Cargo versions, ripgrep 14.1.1’s own integration tests can’t find the <code>rg</code> binary, with or without refa. To run them, copy <code>target/debug/rg</code> next to the test program first.</p></section><section id="trouble"><h2>When it says no</h2>
+<p>A refusal means nothing was changed. These are the ones you are most likely to meet.</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Message</th><th>What to do</th></tr></thead><tbody><tr><td>the workspace does not compile before the change</td><td>Fix the errors it lists first. If you can’t, use <code class="n">--exclude</code> for a broken package, or <code class="n">--no-verify</code> and check the result yourself</td></tr><tr><td>this would change what existing code means</td><td>Both modules use one name for different things, such as two kinds of <code>Result</code>. Write the full path in one of them, then try again</td></tr><tr><td>there is no item … it has: …</td><td>Usually a typo. The message lists what the module contains</td></tr><tr><td>… only re-exports …</td><td>Move the item from the module that defines it, which the message names</td></tr><tr><td>… is a module file; use refa mod</td><td>Files are moved with <code>refa mod</code>, items with <code>refa move</code></td></tr><tr><td>… already exists; to merge into it …</td><td>Run the <code>refa move</code> command that the message suggests</td></tr><tr><td>… is compiled into several crates</td><td>A shared file, often <code>tests/common/mod.rs</code>. Moving it would fix only one of its users, so do this one by hand</td></tr><tr><td>another refa is already working on this workspace</td><td>Wait for the other run to finish</td></tr></tbody></table></div></section></div></div></main>
+<footer class="band sea"><div class="in">
+<p>refa moves Rust code and keeps every reference to it working.</p>
+<a href="guide.html">Guide</a><a href="how-it-works.html">How it works</a><a href="https://github.com/arturzielazny/refa">Source on GitHub</a><a href="https://github.com/arturzielazny/refa/issues">Report a problem</a><a href="https://github.com/arturzielazny/refa/blob/HEAD/LICENSE">MIT license</a>
+</div></footer>
+<script src="site.js" defer></script>
+</body>
+</html>
