@@ -36,13 +36,13 @@ move crate::util::{round, Seconds} -> crate::media::time
 ## For AGENTS.md or CLAUDE.md
 
 ```text
-To move, merge or rename Rust modules, or to move items between them, use `refa` (see
-`refa --help`). Never retype code to move it. Use `refa items` to see what is in a module
-instead of reading the whole file. Write all moves of a step into one plan file, look at the dry
-run (without --diff, the summary is enough), then add --apply. It verifies with cargo check and
-rolls back on failure. Commit before and after, so that moves and logic changes stay in separate
-commits.
+Use `refa` to move, merge or rename Rust modules, and to move items between modules. Never
+retype code to move it. Before your first move, run `refa --agentsmd` and follow what it prints.
 ```
+
+`refa --agentsmd` prints the full instructions: the workflow, when `--diff` is worth its length,
+and what refa cannot do. They come with the program, so they always match the installed version,
+and an agent reads them only when it needs them.
 
 ## What keeps a repository safe
 

@@ -159,6 +159,15 @@ pub fn verdict(ws: &Workspace, verdict: &Verdict, check: &str) -> String {
     out
 }
 
+/// Tells an agent what `--diff` would cost, so that it can decide before paying.
+pub fn diff_size(diff: &str) -> String {
+    format!(
+        "diff not shown: {} line(s), {:.1} KB; print it with --diff",
+        diff.lines().count(),
+        diff.len() as f64 / 1000.0
+    )
+}
+
 /// A unified diff that folds lines which only moved from one place to another.
 pub fn diff(ws: &Workspace, plan: &Plan) -> String {
     let mut removed: HashMap<String, usize> = HashMap::new();

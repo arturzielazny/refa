@@ -39,7 +39,12 @@ them, runs `cargo check --workspace --all-targets`, repairs imports and visibili
 everything back if the result does not compile. It never runs git and only edits .rs files
 of this workspace.";
 
+/// The instructions that `--agentsmd` prints, so they always match the installed version.
+const AGENT_GUIDE: &str = include_str!("agents.md");
+
 const EXAMPLES: &str = "\
+AI AGENTS: run `refa --agentsmd` once and follow it.
+
 EXAMPLES
   refa items crate::library                                  what is in there, with line counts
   refa move crate::library::Playlist --to crate::model       move an item with its impls
@@ -62,9 +67,13 @@ EXIT CODES
 
 #[derive(Debug, Parser)]
 #[command(name = "refa", version, about = LONG_ABOUT, after_help = EXAMPLES)]
+#[command(arg_required_else_help = true, args_conflicts_with_subcommands = true)]
 struct Cli {
+    /// Print instructions for AI agents, in Markdown
+    #[arg(long)]
+    agentsmd: bool,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -126,7 +135,7 @@ struct RunArgs {
     /// Write the change; without it nothing is written
     #[arg(long)]
     apply: bool,
-    /// Show the diff, with moved lines folded
+    /// Also print the diff, with moved lines folded. It can be long: the dry run says how long
     #[arg(long)]
     diff: bool,
     /// Skip cargo check, for a workspace that does not compile right now
@@ -163,7 +172,14 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<u8> {
-    match cli.command {
+    if cli.agentsmd {
+        print!("{AGENT_GUIDE}");
+        return Ok(0);
+    }
+    let Some(command) = cli.command else {
+        bail!("no command given; see refa --help");
+    };
+    match command {
         Command::Move { items, to, run } => {
             let mut paths = Vec::new();
             for item in &items {
@@ -234,6 +250,9 @@ fn execute(ops: &[Op], args: &RunArgs) -> Result<u8> {
     print!("{}", report::summary(&ws, &plan));
     let Some(state) = state else {
         print!("{}", report::details(&ws, &plan));
+        if !args.diff {
+            println!("{}", report::diff_size(&report::diff(&ws, &plan)));
+        }
         println!("DRY RUN, nothing was written; add --apply to do it");
         return Ok(0);
     };
@@ -354,6 +373,52 @@ fn split_items(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The code blocks of the agent guide in the given language.
+    fn guide_blocks(language: &str) -> Vec<&'static str> {
+        AGENT_GUIDE
+            .split("```")
+            .skip(1)
+            .step_by(2)
+            .filter_map(|block| block.strip_prefix(language))
+            .collect()
+    }
+
+    #[test]
+    fn commands_in_the_agent_guide_are_valid() {
+        let commands: Vec<&str> = guide_blocks("bash")
+            .into_iter()
+            .flat_map(str::lines)
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert!(commands.len() >= 6, "{commands:?}");
+        for line in commands {
+            let words = line.split(" #").next().unwrap_or(line).replace('\'', "");
+            let parsed = Cli::try_parse_from(words.split_whitespace());
+            assert!(parsed.is_ok(), "{line}: {parsed:?}");
+        }
+    }
+
+    #[test]
+    fn plans_in_the_agent_guide_are_valid() {
+        let plans = guide_blocks("text");
+        assert_eq!(plans.len(), 1);
+        assert_eq!(parse_plan(plans[0]).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn options_in_the_agent_guide_exist() {
+        let mut cli = <Cli as clap::CommandFactory>::command();
+        let plan = cli.find_subcommand_mut("plan").unwrap();
+        let mut help = plan.render_long_help().to_string();
+        help += &cli.render_long_help().to_string();
+        for word in AGENT_GUIDE.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+            // `--to` belongs to `move` and `mod`, which the commands above cover.
+            if word.len() > 2 && word.starts_with("--") && word != "--to" {
+                assert!(help.contains(word), "{word} does not exist");
+            }
+        }
+    }
 
     #[test]
     fn reads_a_plan() {

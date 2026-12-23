@@ -6,7 +6,7 @@
 )]
 mod support;
 
-use support::Repo;
+use support::{Repo, show};
 
 #[test]
 fn type_moves_with_impls_comments_and_users() {
@@ -342,4 +342,45 @@ fn existing_files_are_not_renamed_to_match() {
     repo.check_apply(&["mod", "crate::library", "--to", "crate::model::library"]);
     assert!(repo.exists("app/src/model.rs"));
     assert!(repo.exists("app/src/model/library.rs"));
+}
+
+#[test]
+fn the_dry_run_says_how_long_the_diff_would_be() {
+    let repo = Repo::new();
+    let run = |extra: &[&str]| {
+        let args = ["mod", "crate::library", "--to", "crate::media::library"];
+        let output = repo.refa(&[&args, extra].concat());
+        assert!(output.status.success(), "{}", show(&output));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let short = run(&[]);
+    let full = run(&["--diff"]);
+    let announced = short
+        .lines()
+        .find(|l| l.starts_with("diff not shown: "))
+        .unwrap_or_else(|| panic!("no size in {short}"));
+    assert!(!full.contains("diff not shown"), "{full}");
+    // The full output has the diff in place of the line that announces it.
+    let lines = full.lines().count() - (short.lines().count() - 1);
+    assert!(lines > 10, "{full}");
+    let expected = format!("diff not shown: {lines} line(s), ");
+    assert!(announced.starts_with(&expected), "{announced}, not {lines}");
+    assert!(!run(&["--apply"]).contains("diff not shown"));
+}
+
+#[test]
+fn prints_instructions_for_agents_anywhere() {
+    let repo = Repo::new();
+    let mut command = repo.command(&["--agentsmd"]);
+    let output = command.current_dir(repo.root.parent().unwrap()).output();
+    let output = output.unwrap();
+    assert!(output.status.success(), "{}", show(&output));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.starts_with("# refa: instructions for AI agents\n"));
+    assert!(text.contains("## When to use --diff"));
+
+    for args in [&["--agentsmd", "undo"][..], &[]] {
+        let output = repo.refa(args);
+        assert_eq!(output.status.code(), Some(2), "{}", show(&output));
+    }
 }
