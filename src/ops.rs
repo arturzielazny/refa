@@ -77,6 +77,13 @@ impl Target {
         package: Option<&str>,
         bin: Option<&str>,
     ) -> Result<Option<Self>> {
+        let bin_name = bin.map(|b| b.replace('-', "_"));
+        let by_cwd = || {
+            (0..ws.packages.len())
+                .filter(|&i| cwd.starts_with(&ws.packages[i].dir) && ws.packages[i].dir != ws.root)
+                .max_by_key(|&i| ws.packages[i].dir.components().count())
+        };
+        let explicit_pkg = package.is_some();
         let package = match package {
             Some(name) => Some(
                 ws.packages
@@ -84,10 +91,33 @@ impl Target {
                     .position(|p| p.name == name)
                     .with_context(|| format!("there is no package `{name}` in this workspace"))?,
             ),
+            None if bin_name.is_some() => {
+                let wanted = bin_name.as_deref().unwrap();
+                let matches: Vec<usize> = (0..ws.krates.len())
+                    .filter(|&k| ws.krates[k].kind == KrateKind::Bin && ws.krates[k].name == wanted)
+                    .map(|k| ws.krates[k].package)
+                    .collect();
+                let here = by_cwd();
+                match matches.as_slice() {
+                    [only] => Some(*only),
+                    [] => bail!(
+                        "there is no binary `{}` in this workspace",
+                        bin.unwrap_or_default()
+                    ),
+                    many if here.is_some_and(|p| many.contains(&p)) => here,
+                    many => {
+                        let pkgs: Vec<&str> =
+                            many.iter().map(|&p| ws.packages[p].name.as_str()).collect();
+                        bail!(
+                            "several packages define a binary `{}` ({}); pass -p PACKAGE",
+                            bin.unwrap_or_default(),
+                            pkgs.join(", ")
+                        );
+                    }
+                }
+            }
             None if ws.packages.len() == 1 => Some(0),
-            None => (0..ws.packages.len())
-                .filter(|&i| cwd.starts_with(&ws.packages[i].dir) && ws.packages[i].dir != ws.root)
-                .max_by_key(|&i| ws.packages[i].dir.components().count()),
+            None => by_cwd(),
         };
         let Some(package) = package else {
             return Ok(None);
@@ -95,20 +125,40 @@ impl Target {
         let mut krates = (0..ws.krates.len())
             .filter(|&k| ws.krates[k].package == package)
             .collect::<Vec<_>>();
-        if let Some(bin) = bin {
-            let name = bin.replace('-', "_");
-            krates.retain(|&k| ws.krates[k].kind == KrateKind::Bin && ws.krates[k].name == name);
+        if let Some(wanted) = &bin_name {
+            krates.retain(|&k| ws.krates[k].kind == KrateKind::Bin && ws.krates[k].name == *wanted);
             ensure!(
                 !krates.is_empty(),
-                "there is no binary `{bin}` in this package"
+                "there is no binary `{}` in package `{}`",
+                bin.unwrap_or_default(),
+                ws.packages[package].name
             );
+            return Ok(krates.first().map(|&krate| Target { krate }));
         }
-        krates.sort_by_key(|&k| match ws.krates[k].kind {
-            KrateKind::Lib => 0,
-            KrateKind::Bin => 1,
-            KrateKind::Other => 2,
-        });
-        Ok(krates.first().map(|&krate| Target { krate }))
+        if let Some(&lib) = krates
+            .iter()
+            .find(|&&k| ws.krates[k].kind == KrateKind::Lib)
+        {
+            return Ok(Some(Target { krate: lib }));
+        }
+        let bins: Vec<KrateId> = krates
+            .iter()
+            .copied()
+            .filter(|&k| ws.krates[k].kind == KrateKind::Bin)
+            .collect();
+        match bins.as_slice() {
+            [only] => Ok(Some(Target { krate: *only })),
+            [] => Ok(krates.first().map(|&krate| Target { krate })),
+            many if explicit_pkg => {
+                let names: Vec<&str> = many.iter().map(|&k| ws.krates[k].name.as_str()).collect();
+                bail!(
+                    "package `{}` has no library and multiple binaries ({}); pass --bin NAME",
+                    ws.packages[package].name,
+                    names.join(", ")
+                );
+            }
+            _ => Ok(None),
+        }
     }
 }
 
@@ -128,17 +178,30 @@ pub fn parse_path(ws: &Workspace, target: Option<Target>, text: &str) -> Result<
     let krate = if segs[0] == "crate" {
         target
             .with_context(|| {
-                let names: Vec<&str> = ws
+                let libs: Vec<&str> = ws
                     .krates
                     .iter()
                     .filter(|k| k.kind == KrateKind::Lib)
                     .map(|k| k.name.as_str())
                     .collect();
-                format!(
-                    "`crate` is ambiguous here; pass -p PACKAGE or start the path with the \
-                     crate name ({})",
-                    names.join(", ")
-                )
+                if libs.is_empty() {
+                    let bins: Vec<&str> = ws
+                        .krates
+                        .iter()
+                        .filter(|k| k.kind == KrateKind::Bin)
+                        .map(|k| k.name.as_str())
+                        .collect();
+                    format!(
+                        "`crate` is ambiguous here; pass --bin NAME ({})",
+                        bins.join(", ")
+                    )
+                } else {
+                    format!(
+                        "`crate` is ambiguous here; pass -p PACKAGE, --bin NAME, or start the path \
+                         with a library crate name ({})",
+                        libs.join(", ")
+                    )
+                }
             })?
             .krate
     } else {
@@ -234,7 +297,7 @@ impl Effects {
     }
 }
 
-fn shown(ws: &Workspace, addr: &Addr) -> String {
+pub fn shown(ws: &Workspace, addr: &Addr) -> String {
     let mut path = vec![ws.krates[addr.krate].name.clone()];
     path.extend(addr.path.iter().cloned());
     path.join("::")
@@ -283,9 +346,11 @@ fn move_items(
 ) -> Result<Effects> {
     ensure!(
         from.krate == to.krate,
-        "moving items between crates is not supported; {} and {} are different crates",
+        "moving items between crates is not supported ({} and {} are different crates); \
+         extract into a module in {} first, then move the file and update Cargo.toml",
         ws.krates[from.krate].name,
-        ws.krates[to.krate].name
+        ws.krates[to.krate].name,
+        ws.krates[from.krate].name
     );
     ensure!(
         from != to,
@@ -458,7 +523,9 @@ fn check_names(ws: &Workspace, model: &Model, source: ModuleId, names: &[String]
             .iter()
             .any(|d| ast::Module::cast(d.node.clone()).is_some_and(|m| m.item_list().is_none()))
         {
-            bail!("{place}::{name} is a module file; use `refa mod` to move it");
+            bail!(
+                "{place}::{name} is a module file; move or rename it with `refa mod {place}::{name} --to NEW_PATH`"
+            );
         }
         let kinds: BTreeSet<_> = defs.iter().map(|d| d.kind as u16).collect();
         ensure!(
@@ -789,7 +856,10 @@ fn move_module(
 ) -> Result<Effects> {
     ensure!(
         from.krate == to.krate,
-        "moving modules between crates is not supported"
+        "moving modules between crates is not supported ({} -> {}); \
+         move the file manually and update Cargo.toml and imports",
+        ws.krates[from.krate].name,
+        ws.krates[to.krate].name
     );
     ensure!(
         from != to,
@@ -813,7 +883,7 @@ fn move_module(
     );
     if model.find(to).is_some() {
         bail!(
-            "`{}` already exists; to merge into it, use: refa move {}::* --to {}",
+            "`{}` already exists; to merge into it, use: refa move '{}::*' --to {}",
             shown(ws, to),
             shown(ws, from),
             shown(ws, to)
@@ -1423,7 +1493,7 @@ pub fn list_items(ws: &Workspace, sources: &mut Sources, addr: &Addr) -> Result<
         let range = span(&item);
         let first = text[..range.start].matches('\n').count() + 1;
         let count = text[range.clone()].lines().count();
-        let head = item
+        let head_start = item
             .children_with_tokens()
             .find(|c| {
                 !c.kind().is_trivia()
@@ -1433,13 +1503,54 @@ pub fn list_items(ws: &Workspace, sources: &mut Sources, addr: &Addr) -> Result<
                     )
             })
             .map_or(range.start, |c| usize::from(c.text_range().start()));
-        let head = text[head..range.end].lines().next().unwrap_or_default();
-        let head: String = head
+        let head = item_header(&item, &text, head_start, range.end);
+        lines.push(format!("{first:>6} {count:>5} lines  {head}"));
+    }
+    Ok(lines)
+}
+
+fn item_header(item: &SyntaxNode, text: &str, head_start: usize, range_end: usize) -> String {
+    if matches!(item.kind(), SyntaxKind::CONST | SyntaxKind::STATIC) {
+        return text[head_start..range_end]
+            .lines()
+            .next()
+            .unwrap_or_default()
             .trim_end_matches([' ', '{'])
             .chars()
             .take(100)
             .collect();
-        lines.push(format!("{first:>6} {count:>5} lines  {head}"));
     }
-    Ok(lines)
+    let body_start = item
+        .children()
+        .find(|c| {
+            matches!(
+                c.kind(),
+                SyntaxKind::BLOCK_EXPR
+                    | SyntaxKind::RECORD_FIELD_LIST
+                    | SyntaxKind::VARIANT_LIST
+                    | SyntaxKind::ASSOC_ITEM_LIST
+                    | SyntaxKind::ITEM_LIST
+                    | SyntaxKind::TOKEN_TREE
+            )
+        })
+        .map_or(range_end, |c| usize::from(c.text_range().start()));
+    let end = body_start.max(head_start).min(range_end);
+    let collapsed = text[head_start..end]
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("( ", "(")
+        .replace(", )", ")")
+        .replace(" )", ")");
+    let trimmed = collapsed.trim_end_matches([' ', '{']);
+    if trimmed.chars().count() > 100 {
+        let short: String = trimmed.chars().take(97).collect();
+        format!("{}...", short.trim_end())
+    } else {
+        trimmed.to_owned()
+    }
 }

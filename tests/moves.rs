@@ -376,11 +376,81 @@ fn prints_instructions_for_agents_anywhere() {
     let output = output.unwrap();
     assert!(output.status.success(), "{}", show(&output));
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.starts_with("# refa: instructions for AI agents\n"));
-    assert!(text.contains("## When to use --diff"));
+    assert!(text.starts_with("# refa\n"), "{text}");
+    assert!(text.contains("## Workflow"), "{text}");
+    assert!(
+        text.len() < 2300,
+        "agent guide grew too large: {} bytes",
+        text.len()
+    );
+
+    let alias = repo.refa(&["--agents-md"]);
+    assert!(alias.status.success(), "{}", show(&alias));
+    assert_eq!(alias.stdout, text.as_bytes());
 
     for args in [&["--agentsmd", "undo"][..], &[]] {
         let output = repo.refa(args);
         assert_eq!(output.status.code(), Some(2), "{}", show(&output));
     }
+}
+
+#[test]
+fn items_lists_root_multiple_modules_and_multiline_signatures() {
+    let repo = Repo::new();
+    repo.add_module(
+        "wide",
+        "pub fn combine(\n    left: u32,\n    right: u32,\n) -> u32 {\n    left + right\n}\n",
+    );
+    let root = repo.refa(&["items"]);
+    assert!(root.status.success(), "{}", show(&root));
+    let root_text = String::from_utf8(root.stdout).unwrap();
+    assert!(root_text.contains("pub mod wide;"), "{root_text}");
+
+    let multi = repo.refa(&["items", "crate::{model,", "wide}"]);
+    assert!(multi.status.success(), "{}", show(&multi));
+    let text = String::from_utf8(multi.stdout).unwrap();
+    assert!(text.contains("my_app::model:\n"), "{text}");
+    assert!(text.contains("my_app::wide:\n"), "{text}");
+    assert!(
+        text.contains("pub fn combine(left: u32, right: u32) -> u32"),
+        "{text}"
+    );
+}
+
+#[test]
+fn inline_plan_and_unquoted_braces_work_without_temp_files() {
+    let repo = Repo::new();
+    repo.check_apply(&[
+        "plan",
+        "mod crate::history -> crate::media::history; move crate::library::{Playlist, Status, Reason, PREFIX} -> crate::media::playlist",
+    ]);
+    assert!(repo.exists("app/src/media/history.rs"));
+    assert!(repo.exists("app/src/media/playlist.rs"));
+
+    let repo2 = Repo::new();
+    repo2.check_apply(&[
+        "move",
+        "crate::library::{Playlist,",
+        "Status,",
+        "Reason,",
+        "PREFIX}",
+        "--to",
+        "crate::media::playlist",
+    ]);
+    assert!(repo2.exists("app/src/media/playlist.rs"));
+}
+
+#[test]
+fn bin_flag_locates_its_package_from_workspace_root() {
+    let repo = Repo::new();
+    repo.write(
+        "app/src/bin/player_cli.rs",
+        "mod cli_help {\n    pub fn banner() -> &'static str {\n        \"ok\"\n    }\n}\n\nfn main() {\n    println!(\"{}\", cli_help::banner());\n}\n",
+    );
+    let mut cmd = repo.command(&["items", "--bin", "player_cli"]);
+    let out = cmd.current_dir(&repo.root).output().unwrap();
+    assert!(out.status.success(), "{}", show(&out));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("mod cli_help"), "{text}");
+    assert!(text.contains("fn main()"), "{text}");
 }

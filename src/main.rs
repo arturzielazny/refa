@@ -18,10 +18,11 @@ mod workspace;
 
 use std::env;
 use std::io::Read as _;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 
 use crate::check::CheckOptions;
@@ -30,47 +31,53 @@ use crate::session::{OnError, Verdict, Verify};
 use crate::sources::Sources;
 use crate::workspace::Workspace;
 
-const LONG_ABOUT: &str = "\
-Moves Rust items and modules without retyping them, and fixes every path, import, `mod`
-declaration and visibility in the workspace, including integration tests and macros.
+const ABOUT: &str = "\
+Moves Rust items and module files within a crate without retyping them, and updates every path,
+`use`, `mod`, `include_str!` and visibility across the workspace (all targets, tests and macros).
 
-Without --apply it only shows what would happen. With --apply it backs up the files, writes
-them, runs `cargo check --workspace --all-targets`, repairs imports and visibility, and puts
-everything back if the result does not compile. It never runs git and only edits .rs files
-of this workspace.";
+Without --apply it previews what would change. With --apply it backs up affected files, writes
+them, runs `cargo check --workspace --all-targets`, repairs imports and visibility, and rolls
+everything back if the result does not compile. Never runs git and only writes workspace .rs files.";
 
 /// The instructions that `--agentsmd` prints, so they always match the installed version.
 const AGENT_GUIDE: &str = include_str!("agents.md");
 
 const EXAMPLES: &str = "\
-AI AGENTS: run `refa --agentsmd` once and follow it.
+AI AGENTS: run `refa --agentsmd` once before your first move.
 
 EXAMPLES
-  refa items crate::library                                  what is in there, with line counts
-  refa move crate::library::Playlist --to crate::model       move an item with its impls
-  refa move 'crate::library::*' --to crate::model            merge a module into another
+  refa items crate::library                                  list items (line, size, signature)
+  refa move crate::library::Playlist --to crate::model       move item (with impls) into module
+  refa move 'crate::library::*' --to crate::model            merge module into another
   refa mod crate::library --to crate::media::shelf           move or rename a module file
-  refa plan steps.txt --apply                                run many steps as one change
-  refa undo                                                  revert the last applied run
+  refa plan steps.txt --apply                                run a batch plan atomically
+  refa plan 'mod crate::a -> crate::b::a; move crate::u::X -> crate::b' --apply
+  refa undo                                                  restore the last applied run
 
-PLAN FILE, one step per line, applied in order, all or nothing
-  # comment
+PATHS start with `crate` (package of current dir, -p, or --bin) or a workspace library name.
+Missing destination modules and their `mod` declarations are created automatically.
+
+EXIT CODES
+  0 ok    1 refused (nothing written)    2 bad arguments
+  3 rolled back (files restored)         4 kept with errors (--keep-on-error)";
+
+const PLAN_AFTER_HELP: &str = "\
+PLAN SYNTAX (steps run in order as one atomic change; '#' starts a comment, ';' or newline separates steps)
   mod  crate::library -> crate::media::library
   move crate::util::{round, Seconds} crate::text::show -> crate::media::time
 
-PATHS start with `crate` (the package of the current directory, or -p) or with the name of a
-library in the workspace. Missing destination modules are created.
-
-EXIT CODES
-  0 done    1 refused, nothing changed    2 bad arguments
-  3 rolled back, nothing changed          4 kept with errors (--keep-on-error)";
+EXAMPLES
+  refa plan steps.txt
+  refa plan steps.txt --apply
+  refa plan 'mod crate::a -> crate::b::a; move crate::c::Foo -> crate::b' --apply
+  refa plan - --apply < steps.txt";
 
 #[derive(Debug, Parser)]
-#[command(name = "refa", version, about = LONG_ABOUT, after_help = EXAMPLES)]
+#[command(name = "refa", version, about = ABOUT, after_help = EXAMPLES)]
 #[command(arg_required_else_help = true, args_conflicts_with_subcommands = true)]
 struct Cli {
-    /// Print instructions for AI agents, in Markdown
-    #[arg(long)]
+    /// Print compact Markdown instructions for AI coding agents
+    #[arg(long, alias = "agents-md")]
     agentsmd: bool,
     #[command(subcommand)]
     command: Option<Command>,
@@ -78,84 +85,109 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Move items (with their impls) into another module
-    Move {
-        /// Items like crate::a::Foo, crate::a::{Foo, bar} or 'crate::a::*'
-        #[arg(required = true)]
-        items: Vec<String>,
-        /// Destination module, created if missing
-        #[arg(long)]
-        to: String,
-        #[command(flatten)]
-        run: RunArgs,
-    },
-    /// Move or rename a module file with all its submodules
-    Mod {
-        module: String,
-        /// New path of the module; it must not exist yet
-        #[arg(long)]
-        to: String,
-        #[command(flatten)]
-        run: RunArgs,
-    },
-    /// Run many steps from a file as one change (`-` reads stdin)
-    Plan {
-        file: PathBuf,
-        #[command(flatten)]
-        run: RunArgs,
-    },
-    /// List the items of a module with their size
+    /// List items in module(s) with line number, size and signature
+    #[command(override_usage = "refa items [MODULE]... [OPTIONS]")]
     Items {
-        module: String,
+        /// Module path(s), e.g. crate::library or crate::{library,model} [default: crate]
+        #[arg(value_name = "MODULE")]
+        modules: Vec<String>,
         #[command(flatten)]
         place: PlaceArgs,
     },
-    /// Put back the files as they were before the last applied run
+    /// Move items (with their impls) into a destination module, or merge with 'mod::*'
+    #[command(override_usage = "refa move <ITEMS>... --to <MODULE> [OPTIONS]")]
+    Move {
+        /// Item paths: crate::a::Foo, crate::a::{Foo, bar}, or 'crate::a::*' to merge all items
+        #[arg(required = true, value_name = "ITEMS")]
+        items: Vec<String>,
+        /// Destination module that will contain the items (created if missing)
+        #[arg(long, value_name = "MODULE")]
+        to: String,
+        #[command(flatten)]
+        run: RunArgs,
+    },
+    /// Move or rename a module file together with its submodules
+    #[command(override_usage = "refa mod <MODULE> --to <NEW_PATH> [OPTIONS]")]
+    Mod {
+        /// Module file to move or rename (e.g. crate::library)
+        #[arg(value_name = "MODULE")]
+        module: String,
+        /// Full new module path (must not exist yet; to merge, use `refa move 'OLD::*' --to DEST`)
+        #[arg(long, value_name = "NEW_PATH")]
+        to: String,
+        #[command(flatten)]
+        run: RunArgs,
+    },
+    /// Run multiple move/mod steps as one atomic change (from file, '-' stdin, or inline)
+    #[command(override_usage = "refa plan <PLAN> [OPTIONS]", after_help = PLAN_AFTER_HELP)]
+    Plan {
+        /// Plan file path, '-' for stdin, or inline steps ('mod a -> b; move c::D -> b')
+        #[arg(value_name = "PLAN")]
+        plan: String,
+        #[command(flatten)]
+        run: RunArgs,
+    },
+    /// Restore files from the last applied run byte for byte
     Undo {
-        #[arg(long)]
+        /// Path to Cargo.toml instead of discovering from current directory
+        #[arg(long, value_name = "PATH")]
         manifest_path: Option<PathBuf>,
     },
 }
 
 #[derive(Debug, Args)]
 struct PlaceArgs {
-    /// Package that `crate` refers to
-    #[arg(short, long)]
+    /// Package that `crate::` refers to [default: package of current directory]
+    #[arg(short, long, value_name = "PACKAGE", help_heading = "Target")]
     package: Option<String>,
-    /// Use this binary of the package instead of its library
-    #[arg(long)]
+    /// Binary target that `crate::` refers to instead of the library
+    #[arg(long, value_name = "NAME", help_heading = "Target")]
     bin: Option<String>,
-    /// Path to a Cargo.toml, instead of the current directory
-    #[arg(long)]
+    /// Path to Cargo.toml instead of discovering from current directory
+    #[arg(long, value_name = "PATH", help_heading = "Target")]
     manifest_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
 struct RunArgs {
-    /// Write the change; without it nothing is written
+    /// Write changes to disk and verify (default is a dry-run preview)
     #[arg(long)]
     apply: bool,
-    /// Also print the diff, with moved lines folded. It can be long: the dry run says how long
+    /// Print unified diff with moved lines folded (dry run reports its size)
     #[arg(long)]
     diff: bool,
-    /// Skip cargo check, for a workspace that does not compile right now
-    #[arg(long, conflicts_with_all = ["keep_on_error", "clippy"])]
-    no_verify: bool,
-    /// Keep the result even if it does not compile, and list what is left to fix
-    #[arg(long)]
-    keep_on_error: bool,
-    /// Verify with cargo clippy, to also see new lints
-    #[arg(long)]
-    clippy: bool,
-    /// Verify with these features enabled
-    #[arg(long, value_delimiter = ',')]
+    /// Enable these Cargo features during verification (comma-separated)
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "FEATURES",
+        help_heading = "Verification"
+    )]
     features: Vec<String>,
-    /// Verify with all features enabled
-    #[arg(long)]
+    /// Enable all Cargo features during verification
+    #[arg(long, help_heading = "Verification")]
     all_features: bool,
-    /// Leave a package out of the verification
-    #[arg(long)]
+    /// Exclude package(s) from verification (comma-separated)
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "PACKAGE",
+        help_heading = "Verification"
+    )]
     exclude: Vec<String>,
+    /// Verify with cargo clippy instead of cargo check
+    #[arg(long, help_heading = "Verification")]
+    clippy: bool,
+    /// Skip cargo check verification (for workspaces that do not compile yet)
+    #[arg(
+        long,
+        conflicts_with_all = ["keep_on_error", "clippy"],
+        help_heading = "Verification"
+    )]
+    no_verify: bool,
+    /// Keep written files even if verification fails (exits with code 4)
+    #[arg(long, help_heading = "Verification")]
+    keep_on_error: bool,
     #[command(flatten)]
     place: PlaceArgs,
 }
@@ -180,34 +212,37 @@ fn run(cli: Cli) -> Result<u8> {
         bail!("no command given; see refa --help");
     };
     match command {
-        Command::Move { items, to, run } => {
-            let mut paths = Vec::new();
-            for item in &items {
-                paths.extend(expand(item)?);
+        Command::Items { modules, place } => {
+            let (ws, target) = locate(&place)?;
+            let paths = if modules.is_empty() {
+                vec!["crate".to_owned()]
+            } else {
+                expand_items(&modules.join(" "))?
+            };
+            let mut sources = Sources::default();
+            let many = paths.len() > 1;
+            for (index, module) in paths.iter().enumerate() {
+                let addr = ops::parse_path(&ws, target, module)?;
+                if many {
+                    if index > 0 {
+                        println!();
+                    }
+                    println!("{}:", ops::shown(&ws, &addr));
+                }
+                for line in ops::list_items(&ws, &mut sources, &addr)? {
+                    println!("{line}");
+                }
             }
+            Ok(0)
+        }
+        Command::Move { items, to, run } => {
+            let paths = expand_items(&items.join(" "))?;
             execute(&[Op::Items { items: paths, to }], &run)
         }
         Command::Mod { module, to, run } => execute(&[Op::Module { from: module, to }], &run),
-        Command::Plan { file, run } => {
-            let text = if file.as_os_str() == "-" {
-                let mut text = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut text)
-                    .context("reading the plan")?;
-                text
-            } else {
-                std::fs::read_to_string(&file)
-                    .with_context(|| format!("reading {}", file.display()))?
-            };
+        Command::Plan { plan, run } => {
+            let text = read_plan(&plan)?;
             execute(&parse_plan(&text)?, &run)
-        }
-        Command::Items { module, place } => {
-            let (ws, target) = locate(&place)?;
-            let addr = ops::parse_path(&ws, target, &module)?;
-            for line in ops::list_items(&ws, &mut Sources::default(), &addr)? {
-                println!("{line}");
-            }
-            Ok(0)
         }
         Command::Undo { manifest_path } => {
             let cwd = env::current_dir().context("reading the current directory")?;
@@ -217,6 +252,21 @@ fn run(cli: Cli) -> Result<u8> {
             Ok(0)
         }
     }
+}
+
+fn read_plan(plan: &str) -> Result<String> {
+    if plan == "-" {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .context("reading the plan from stdin")?;
+        return Ok(text);
+    }
+    let path = Path::new(plan);
+    if !path.is_file() && (plan.contains("->") || plan.contains('\n')) {
+        return Ok(plan.to_owned());
+    }
+    std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
 }
 
 fn locate(place: &PlaceArgs) -> Result<(Workspace, Option<Target>)> {
@@ -291,20 +341,38 @@ fn execute(ops: &[Op], args: &RunArgs) -> Result<u8> {
     Ok(code)
 }
 
+/// Splits whitespace/comma-separated paths and expands `a::{B, C}` groups.
+fn expand_items(text: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for item in split_items(text) {
+        out.extend(expand(&item)?);
+    }
+    Ok(out)
+}
+
 /// Turns `a::{B, C}` into `a::B` and `a::C`.
 fn expand(path: &str) -> Result<Vec<String>> {
     let Some((prefix, rest)) = path.split_once('{') else {
+        ensure!(
+            !path.contains('}'),
+            "cannot read `{path}`; write it as crate::module::{{A, B}}"
+        );
         return Ok(vec![path.to_owned()]);
     };
     let Some(names) = rest.strip_suffix('}').filter(|n| !n.contains(['{', '}'])) else {
         bail!("cannot read `{path}`; write it as crate::module::{{A, B}}");
     };
-    Ok(names
+    let out: Vec<String> = names
         .split(',')
         .map(str::trim)
         .filter(|n| !n.is_empty())
         .map(|n| format!("{prefix}{n}"))
-        .collect())
+        .collect();
+    ensure!(
+        !out.is_empty(),
+        "cannot read `{path}`; write it as crate::module::{{A, B}}"
+    );
+    Ok(out)
 }
 
 fn parse_plan(text: &str) -> Result<Vec<Op>> {
@@ -320,28 +388,31 @@ fn parse_plan(text: &str) -> Result<Vec<Op>> {
             continue;
         }
         let number = index + 1;
-        let parsed = line.split_once("->").and_then(|(left, to)| {
-            let (verb, from) = left.trim().split_once(char::is_whitespace)?;
-            Some((verb, from.trim(), to.trim().to_owned()))
-        });
-        let Some((verb, from, to)) =
-            parsed.filter(|(_, from, to)| !from.is_empty() && !to.is_empty())
-        else {
-            bail!("plan line {number}: expected `move ITEMS -> MODULE` or `mod OLD -> NEW`");
-        };
-        match verb {
-            "move" => {
-                let mut items = Vec::new();
-                for item in split_items(from) {
-                    items.extend(expand(&item)?);
-                }
-                ops.push(Op::Items { items, to });
+        for step in split_steps(line) {
+            let step = step.trim();
+            if step.is_empty() {
+                continue;
             }
-            "mod" => ops.push(Op::Module {
-                from: from.to_owned(),
-                to,
-            }),
-            other => bail!("plan line {number}: unknown step `{other}`; use `move` or `mod`"),
+            let parsed = step.split_once("->").and_then(|(left, to)| {
+                let (verb, from) = left.trim().split_once(char::is_whitespace)?;
+                Some((verb, from.trim(), to.trim().to_owned()))
+            });
+            let Some((verb, from, to)) =
+                parsed.filter(|(_, from, to)| !from.is_empty() && !to.is_empty())
+            else {
+                bail!("plan line {number}: expected `move ITEMS -> MODULE` or `mod OLD -> NEW`");
+            };
+            match verb {
+                "move" => {
+                    let items = expand_items(from)?;
+                    ops.push(Op::Items { items, to });
+                }
+                "mod" => ops.push(Op::Module {
+                    from: from.to_owned(),
+                    to,
+                }),
+                other => bail!("plan line {number}: unknown step `{other}`; use `move` or `mod`"),
+            }
         }
     }
     if ops.is_empty() {
@@ -350,17 +421,38 @@ fn parse_plan(text: &str) -> Result<Vec<Op>> {
     Ok(ops)
 }
 
+/// Splits a line on `;`, ignoring semicolons inside braces so `expand` can report them.
+fn split_steps(line: &str) -> Vec<&str> {
+    let mut steps = Vec::new();
+    let mut start = 0;
+    let mut depth: i32 = 0;
+    for (at, c) in line.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = (depth - 1).max(0),
+            ';' if depth == 0 => {
+                steps.push(&line[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    steps.push(&line[start..]);
+    steps
+}
+
 /// Splits on spaces and commas, but not inside braces.
 fn split_items(text: &str) -> Vec<String> {
     let mut items = vec![String::new()];
-    let mut depth = 0;
+    let mut depth: i32 = 0;
     for c in text.chars() {
         match c {
             '{' => depth += 1,
             '}' => depth -= 1,
             _ => {}
         }
-        if depth == 0 && (c.is_whitespace() || c == ',') {
+        if depth <= 0 && (c.is_whitespace() || c == ',') {
+            depth = 0;
             items.push(String::new());
         } else if let Some(last) = items.last_mut() {
             last.push(c);
@@ -393,10 +485,32 @@ mod tests {
             .collect();
         assert!(commands.len() >= 6, "{commands:?}");
         for line in commands {
-            let words = line.split(" #").next().unwrap_or(line).replace('\'', "");
-            let parsed = Cli::try_parse_from(words.split_whitespace());
+            let cmd = line.split(" #").next().unwrap_or(line).trim();
+            let parsed = Cli::try_parse_from(shell_words(cmd));
             assert!(parsed.is_ok(), "{line}: {parsed:?}");
         }
+    }
+
+    /// Minimal shell word splitter supporting single quotes for command examples.
+    fn shell_words(line: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut current = String::new();
+        let mut in_quotes = false;
+        for c in line.chars() {
+            match c {
+                '\'' => in_quotes = !in_quotes,
+                c if c.is_whitespace() && !in_quotes => {
+                    if !current.is_empty() {
+                        out.push(std::mem::take(&mut current));
+                    }
+                }
+                _ => current.push(c),
+            }
+        }
+        if !current.is_empty() {
+            out.push(current);
+        }
+        out
     }
 
     #[test]
@@ -409,21 +523,25 @@ mod tests {
     #[test]
     fn options_in_the_agent_guide_exist() {
         let mut cli = <Cli as clap::CommandFactory>::command();
-        let plan = cli.find_subcommand_mut("plan").unwrap();
-        let mut help = plan.render_long_help().to_string();
-        help += &cli.render_long_help().to_string();
+        let mut help = cli.render_long_help().to_string();
+        for sub in ["items", "move", "mod", "plan", "undo"] {
+            help += &cli
+                .find_subcommand_mut(sub)
+                .unwrap()
+                .render_long_help()
+                .to_string();
+        }
         for word in AGENT_GUIDE.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
-            // `--to` belongs to `move` and `mod`, which the commands above cover.
-            if word.len() > 2 && word.starts_with("--") && word != "--to" {
+            if word.len() > 2 && word.starts_with("--") {
                 assert!(help.contains(word), "{word} does not exist");
             }
         }
     }
 
     #[test]
-    fn reads_a_plan() {
+    fn reads_a_plan_from_lines_or_semicolons() {
         let ops = parse_plan(
-            "# first\nmod crate::a -> crate::b::a\n\nmove crate::x::{A, b} crate::y::C -> crate::z # why\n",
+            "# first\nmod crate::a -> crate::b::a; move crate::x::{A, b} crate::y::C -> crate::z # why\n",
         )
         .unwrap();
         assert_eq!(
@@ -446,12 +564,24 @@ mod tests {
     }
 
     #[test]
+    fn expands_unquoted_brace_groups_split_by_shell_spaces() {
+        let args = ["crate::x::{A,".to_owned(), "b}".to_owned()];
+        assert_eq!(
+            expand_items(&args.join(" ")).unwrap(),
+            ["crate::x::A", "crate::x::b"]
+        );
+    }
+
+    #[test]
     fn rejects_unclear_plans() {
         for text in [
             "",
+            ";",
             "move crate::a",
             "copy crate::a -> crate::b",
             "move -> crate::b",
+            "move crate::a::{} -> crate::b",
+            "move crate::a::Foo} -> crate::b",
         ] {
             assert!(parse_plan(text).is_err(), "{text:?} should be refused");
         }

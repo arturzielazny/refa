@@ -111,7 +111,7 @@ fn explains_impossible_requests() {
         ),
         (
             vec!["move", "crate::store::memory", "--to", "crate::x"],
-            "use `refa mod`",
+            "refa mod",
         ),
         (
             vec!["move", "crate::library::label", "--to", "util::text"],
@@ -356,4 +356,17 @@ fn does_not_overwrite_edits_made_during_the_check() {
         "the rest is restored"
     );
     assert!(!repo.exists("app/src/media"));
+}
+
+#[test]
+fn ambiguous_binaries_require_bin_flag() {
+    let repo = Repo::new();
+    std::fs::remove_file(repo.root.join("util/src/lib.rs")).unwrap();
+    repo.write("util/src/bin/first.rs", "fn main() {}\n");
+    repo.write("util/src/bin/second.rs", "fn main() {}\n");
+    let error = repo.check_refused(&["items", "-p", "util"]);
+    assert!(
+        error.contains("multiple binaries") && error.contains("--bin"),
+        "{error}"
+    );
 }

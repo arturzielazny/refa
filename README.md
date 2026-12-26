@@ -9,11 +9,13 @@ import, `mod` declaration and visibility that refers to them. Made for AI agents
 instead of cursor positions, batch plans, and short output.
 
 ```bash
-refa items crate::library                               # what is in a module, with line counts
+refa items                                              # what is in the crate root, with line counts
+refa items crate::{library,model}                       # inspect one or more modules at once
 refa move crate::library::Playlist --to crate::model    # an item, with its impls
 refa move 'crate::library::*' --to crate::model         # merge a module into another
 refa mod crate::library --to crate::media::shelf        # move or rename a module file
-refa plan steps.txt --apply                             # many steps as one change
+refa plan 'mod crate::library -> crate::media::library; move crate::util::Seconds -> crate::media::time' --apply
+refa plan steps.txt --apply                             # or run a plan from a file (`-` for stdin)
 refa undo                                               # revert the last applied run
 ```
 
@@ -36,8 +38,8 @@ move crate::util::{round, Seconds} -> crate::media::time
 ## For AGENTS.md or CLAUDE.md
 
 ```text
-Use `refa` to move, merge or rename Rust modules, and to move items between modules. Never
-retype code to move it. Before your first move, run `refa --agentsmd` and follow what it prints.
+Use `refa` to move, merge or rename Rust modules and move items within a crate—never retype
+code to move it. Before your first move, run `refa --agentsmd` and follow what it prints.
 ```
 
 `refa --agentsmd` prints the full instructions: the workflow, when `--diff` is worth its length,
@@ -60,7 +62,9 @@ and an agent reads them only when it needs them.
 
 ## Limits
 
-- Items cannot move between crates, and there are no signature changes or method conversions.
+- Items and modules move within one crate, and there are no item renames or signature changes.
+  To move code to another crate, extract it into a module with `refa move` first, then move the
+  file and update `Cargo.toml` and imports.
 - Code behind a `cfg` or feature that is not enabled is updated, but not compiled. Use
   `--features` or `--all-features` to include it.
 - `macro_rules!` macros move only together with all their users.

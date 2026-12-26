@@ -153,13 +153,13 @@ move grep_printer::util::{NiceDuration, trim_ascii_prefix} -&gt; grep_printer::s
 <p><a href="guide.html#first">Make your first move</a></p></div>
 <div><h2>Tell your agent</h2>
 <p>An agent uses the tool only if it knows about it. Put this in your project’s <code>AGENTS.md</code> or <code>CLAUDE.md</code>. refa itself prints the rest, so the instructions always match your version:</p>
-<div class="sh wrap" data-copy><pre tabindex="0">Use `refa` to move, merge or rename Rust modules, and to move items between modules. Never retype code to move it. Before your first move, run <span class="n">`refa --agentsmd`</span> and follow what it prints.</pre></div></div>
+<div class="sh wrap" data-copy><pre tabindex="0">Use `refa` to move, merge or rename Rust modules and move items within a crate—never retype code to move it. Before your first move, run <span class="n">`refa --agentsmd`</span> and follow what it prints.</pre></div></div>
 </div></section>
 
 <section class="band"><div class="in">
 <h2>What it can’t do</h2>
 <ul class="found">
-<li><b>Move code between crates</b> Crates can’t depend on each other in circles, so such a move is often a design decision.</li>
+<li><b>Move code between crates</b> Crates can’t depend on each other in circles, and crossing a crate boundary exposes a public API. Extract a module with <code>refa move</code> first, then move the file.</li>
 <li><b>Rename items or change signatures</b> Modules can be renamed. Types and functions keep their names.</li>
 <li><b>Check code that isn’t compiled</b> Code behind a disabled feature or another platform’s <code>cfg</code> is updated, but the compiler doesn’t confirm it.</li>
 <li><b>Edit documentation</b> Old names found in Markdown, scripts and configuration are listed for you.</li>
